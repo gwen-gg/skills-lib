@@ -129,6 +129,10 @@ against an independent `jq` count of the same transcript.
 Prices live in the `PRICES` table at the top of
 `scripts/session_tokens.py`, with a `PRICES_AS_OF` date that is printed in every
 report. Each entry is `model-id prefix: (input, output, cache_read,
-fast_multiplier)` in $ per million tokens; cache writes are derived as 1.25×
-(5-minute) and 2× (1-hour) the input price. Models missing from the table are
-reported, but their calls are left out of the cost and flagged as unpriced.
+fast_multiplier, long_prompt)` in $ per million tokens; cache writes are derived
+as 1.25× (5-minute) and 2× (1-hour) the input price. `long_prompt` is `None`, or
+`(threshold_tokens, input, output, cache_read)` for a model with a second rate
+card above a prompt length (Claude Haiku 5.5 above 100K tokens); it is applied
+per call. Models missing from the table are reported, but their calls are left
+out of the cost and flagged as unpriced. The current prices come from the
+`claude-api` skill's model tables.

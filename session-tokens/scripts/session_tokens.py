@@ -30,24 +30,32 @@ PROJECTS = Path.home() / ".claude" / "projects"
 
 # $/MTok, Anthropic first-party API list prices. Cache writes are 1.25x input
 # (5-minute TTL) and 2x input (1-hour TTL); cache reads are priced per model.
-# Source: claude-api skill model table, cached 2026-06-24. Update when prices move.
-PRICES_AS_OF = "2026-06-24"
+# Source: claude-api skill model tables (SKILL.md, shared/models.md,
+# shared/prompt-caching.md), cached 2026-11-03. Update when prices move.
+PRICES_AS_OF = "2026-11-03"
 PRICES = {
-    # prefix: (input, output, cache_read, fast_multiplier or None)
-    "claude-fable-5-1": (10.0, 50.0, 0.25, None),
-    "claude-mythos-5-1": (10.0, 50.0, 0.25, None),
-    "claude-fable-5": (10.0, 50.0, 1.00, None),
-    "claude-opus-5-5": (4.0, 20.0, 0.20, 2.0),
-    "claude-opus-5": (5.0, 25.0, 0.50, 2.0),
-    "claude-opus-4-8": (5.0, 25.0, 0.50, None),
-    "claude-opus-4-7": (5.0, 25.0, 0.50, None),
-    "claude-opus-4-6": (5.0, 25.0, 0.50, None),
-    "claude-sonnet-5": (2.0, 10.0, 0.20, None),
-    "claude-sonnet-4-6": (3.0, 15.0, 0.30, None),
-    "claude-haiku-4-5": (1.0, 5.0, 0.10, None),
+    # prefix: (input, output, cache_read, fast_multiplier or None, long_prompt or None)
+    # long_prompt = (threshold_tokens, input, output, cache_read): a second rate
+    # card for calls whose prompt (input + cache writes + cache reads) exceeds it.
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 2.0, None),
+    "claude-mythos-5-2": (8.0, 40.0, 0.20, 2.0, None),
+    "claude-fable-5-1": (10.0, 50.0, 0.25, None, None),
+    "claude-mythos-5-1": (10.0, 50.0, 0.25, None, None),
+    "claude-fable-5": (10.0, 50.0, 1.00, None, None),
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 2.0, None),
+    "claude-opus-5": (5.0, 25.0, 0.50, 2.0, None),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, None, None),
+    "claude-opus-4-7": (5.0, 25.0, 0.50, None, None),
+    "claude-opus-4-6": (5.0, 25.0, 0.50, None, None),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, None, None),
+    "claude-sonnet-5": (2.0, 10.0, 0.20, None, None),
+    "claude-sonnet-4-6": (3.0, 15.0, 0.30, None, None),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, None, (100_000, 0.50, 2.50, 0.05)),
+    "claude-haiku-4-5": (1.0, 5.0, 0.10, None, None),
 }
 
 FIELDS = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output", "thinking")
+PARTS = ("cache reads", "cache writes", "output", "fresh input")
 
 
 def price_for(model):
@@ -58,19 +66,31 @@ def price_for(model):
     return None
 
 
-def cost_of(model, speed, t):
+def cost_parts(model, t):
+    """Cost of one call by token type, before any fast-mode premium, or None."""
     p = price_for(model)
     if p is None:
         return None
-    inp, out, read, fast = p
+    inp, out, read, _fast, long_prompt = p
+    if long_prompt:
+        prompt = t["input"] + t["cache_write_5m"] + t["cache_write_1h"] + t["cache_read"]
+        if prompt > long_prompt[0]:
+            inp, out, read = long_prompt[1:]
+    return {
+        "cache reads": t["cache_read"] * read / 1_000_000,
+        "cache writes": (t["cache_write_5m"] * 1.25 + t["cache_write_1h"] * 2.0) * inp / 1_000_000,
+        "output": t["output"] * out / 1_000_000,
+        "fresh input": t["input"] * inp / 1_000_000,
+    }
+
+
+def cost_of(model, speed, t):
+    parts = cost_parts(model, t)
+    if parts is None:
+        return None
+    fast = price_for(model)[3]
     mult = fast if (speed == "fast" and fast) else 1.0
-    return mult * (
-        t["input"] * inp
-        + t["cache_write_5m"] * inp * 1.25
-        + t["cache_write_1h"] * inp * 2.0
-        + t["cache_read"] * read
-        + t["output"] * out
-    ) / 1_000_000
+    return mult * sum(parts.values())
 
 
 def project_dir():
@@ -152,7 +172,7 @@ def session_sources(main_path):
 
 
 def empty():
-    return {f: 0 for f in FIELDS} | {"calls": 0, "cost": 0.0, "unpriced_calls": 0}
+    return {f: 0 for f in FIELDS} | {"calls": 0, "cost": 0.0, "unpriced_calls": 0} | {"cost:" + k: 0.0 for k in PARTS}
 
 
 def add(bucket, rec):
@@ -164,6 +184,8 @@ def add(bucket, rec):
         bucket["unpriced_calls"] += 1
     else:
         bucket["cost"] += c
+        for k, v in cost_parts(rec["model"], rec["tokens"]).items():
+            bucket["cost:" + k] += v
 
 
 def analyse(main_paths):
@@ -284,14 +306,7 @@ def render(r, top=None):
         f"- **Thinking:** {pct(t['thinking'], t['output'])} of output tokens",
         f"- **Subagents:** {pct(sub_cost, t['cost'])} of estimated cost",
     ]
-    split = defaultdict(float)
-    for model, b in r["by_model"].items():
-        p = price_for(model)
-        if p:
-            split["cache reads"] += b["cache_read"] * p[2] / 1e6
-            split["cache writes"] += (b["cache_write_5m"] * 1.25 + b["cache_write_1h"] * 2.0) * p[0] / 1e6
-            split["output"] += b["output"] * p[1] / 1e6
-            split["fresh input"] += b["input"] * p[0] / 1e6
+    split = {k: t["cost:" + k] for k in PARTS}
     base = sum(split.values())
     if base:
         headline.append("- **Cost by token type** (before any fast-mode premium): " + ", ".join(

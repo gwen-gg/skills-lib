@@ -68,7 +68,10 @@ Pick the ones that are actually true of this report:
   report prints. On a Claude subscription it is an API-equivalent figure, not
   what the user is billed. Prices live in `PRICES` at the top of the script;
   if the report's model list includes a model missing from it, say its calls
-  were left out of the cost.
+  were left out of the cost. To refresh prices, take them from the `claude-api`
+  skill's model tables and bump `PRICES_AS_OF`. A model with two rate cards by
+  prompt length (Haiku 5.5 above 100K) carries a `long_prompt` entry, applied
+  per call.
 - **The current reply is not counted.** A response is written to the transcript
   only once it is complete, so a report on the live session misses the turn
   that produced it.
